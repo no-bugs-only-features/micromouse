@@ -154,11 +154,12 @@
   button.icon svg{width:16px; height:16px; fill:currentColor;}
   button.icon svg.line{fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round;}
   #playback .speed{
-    display:flex; align-items:center; gap:10px; margin-left:20px; justify-self:start;
+    position:relative; display:flex; align-items:center; gap:10px; margin-left:20px; justify-self:start;
     font-family:var(--mono); font-size:11px; color:var(--ink-dim);
   }
   #playback .speed input{width:150px;}
   #canvasWrap{
+    position:relative;
     flex:1;
     display:flex;
     align-items:center;
@@ -170,6 +171,11 @@
   }
   button:disabled,input:disabled{opacity:.4;cursor:default;}
   .toggle:has(input:disabled){opacity:.4;cursor:default;}
+  .tip{
+    position:absolute; display:none; z-index:5; pointer-events:none; white-space:nowrap;
+    background:var(--panel); color:var(--ink); border:1px solid var(--wall-dim); border-radius:4px;
+    padding:4px 8px; font-family:var(--mono); font-size:11px; box-shadow:0 2px 8px rgba(0,0,0,.4);
+  }
 
   /* slim scrollbars in the theme colours (side panel and run log) */
   #sidebar, #logScroll{ scrollbar-width:thin; scrollbar-color:var(--wall-dim) transparent; }
@@ -247,7 +253,7 @@
 
   <div class="block">
     <div class="block-label">LAYERS</div>
-    <div class="row"><label class="toggle" title="The mouse's cost for each cell (shown when the firmware provides distances)"><input type="checkbox" id="lyHeat">Distances</label></div>
+    <div class="row"><label class="toggle" title="The mouse's cost for each cell (shown when the firmware provides distances)"><input type="checkbox" id="lyHeat" checked>Distances</label></div>
     <div class="row"><label class="toggle" title="The path the mouse intends to take (shown when the firmware provides a plan)"><input type="checkbox" id="lyPath" checked>Path</label></div>
   </div>
 
@@ -269,11 +275,12 @@
       <button id="playBtn" class="primary icon" title="Play" aria-label="Play"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.5v11l9-5.5z"/></svg></button>
       <button id="stepBtn" class="icon" title="Step" aria-label="Step"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5v11l8-5.5z"/><rect x="11.5" y="2.5" width="2" height="11" rx=".5"/></svg></button>
     </div>
-    <label class="speed">Speed <input type="range" id="speed" min="0.25" max="8" step="0.25" value="2"></label>
+    <label class="speed">Speed <input type="range" id="speed" min="0.25" max="8" step="0.25" value="2"><span id="speedTip" class="tip"></span></label>
   </div>
 
   <div id="canvasWrap">
     <canvas id="cv"></canvas>
+    <div id="tip" class="tip"></div>
   </div>
   <div id="logPanel">
     <div id="logHead">
@@ -472,6 +479,8 @@ function buildRunLog(path, cellTime){
 }
 
 // ---------- rendering ----------
+let view = null, hover = null;      // view: geometry + distances of the last render; hover: cell under the mouse
+
 function render(){
   if(!maze){
     ctx.clearRect(0,0,canvas.width,canvas.height);
@@ -480,6 +489,7 @@ function render(){
     ctx.textAlign = 'center';
     ctx.fillText('Open a maze JSON, or drop a file here', canvas.width/2, canvas.height/2);
     ctx.textAlign = 'start';
+    view = null; hover = null; updateTip();
     return;
   }
   const {size, walls, start, goal, distances, path} = maze;
@@ -490,6 +500,7 @@ function render(){
   const cell = Math.floor(Math.min(W_,H_)/size);
   const originX = (W_-cell*size)/2, originY=(H_-cell*size)/2;
   ctx.clearRect(0,0,W_,H_);
+  view = {ox:originX, oy:originY, cell, size, dist};
 
   // heatmap layer
   if(document.getElementById('lyHeat').checked && dist){
@@ -520,10 +531,16 @@ function render(){
     ctx.stroke();
   }
 
-  // goal area: every cell the mouse may enter to finish, tinted
+  // goal area: outlined (dashed, inset from the walls) rather than tinted, so it never competes with the heatmap colours
   const gcells = goalCells(maze);
-  ctx.fillStyle = 'rgba(232,163,61,0.16)';
-  gcells.forEach(g => ctx.fillRect(originX+g.x*cell, originY+g.y*cell, cell, cell));
+  const gx0 = Math.min(...gcells.map(g=>g.x)), gx1 = Math.max(...gcells.map(g=>g.x));
+  const gy0 = Math.min(...gcells.map(g=>g.y)), gy1 = Math.max(...gcells.map(g=>g.y));
+  {
+    const inset = Math.max(2, cell*0.12);
+    ctx.save(); ctx.strokeStyle = getVar('--ink'); ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+    ctx.strokeRect(originX+gx0*cell+inset, originY+gy0*cell+inset, (gx1-gx0+1)*cell-2*inset, (gy1-gy0+1)*cell-2*inset);
+    ctx.restore();
+  }
 
   // walls: the true maze dimmed; what the mouse remembers drawn solid over it
   // (red where its memory has a wall the maze doesn't)
@@ -537,14 +554,9 @@ function render(){
     }
   }
 
-  // start/goal markers
-  ctx.fillStyle = getVar('--ink-dim');
-  ctx.font = '10px ' + getVar('--mono').trim();
-  ctx.fillText('S', originX+start.x*cell+cell/2-3, originY+start.y*cell+cell/2+3);
-  ctx.fillStyle = getVar('--amber');
-  const gx0 = Math.min(...gcells.map(g=>g.x)), gx1 = Math.max(...gcells.map(g=>g.x));
-  const gy0 = Math.min(...gcells.map(g=>g.y)), gy1 = Math.max(...gcells.map(g=>g.y));
-  ctx.fillText('G', originX+(gx0+gx1+1)*cell/2-3, originY+(gy0+gy1+1)*cell/2+3);
+  // start/goal markers (with a dark halo so they stay readable over the heatmap)
+  drawLabel('S', originX+(start.x+0.5)*cell, originY+(start.y+0.5)*cell, getVar('--ink-dim'));
+  drawLabel('G', originX+(gx0+gx1+1)*cell/2, originY+(gy0+gy1+1)*cell/2, getVar('--ink'));
 
   // intended path — dashed, drawn as segments so blocked diagonal cuts (replay files) can be flagged in red
   if(document.getElementById('lyPath').checked && plan && plan.length>1){
@@ -568,6 +580,12 @@ function render(){
 
   drawLive(originX, originY, cell);
   drawReplay(originX, originY, cell);
+
+  if(hover){                                            // outline the hovered cell
+    ctx.save(); ctx.strokeStyle = getVar('--ink'); ctx.lineWidth = 1.5;
+    ctx.strokeRect(originX+hover.x*cell+1, originY+hover.y*cell+1, cell-2, cell-2); ctx.restore();
+  }
+  updateTip();
 }
 
 const HVEC = {N:[0,-1], E:[1,0], S:[0,1], W:[-1,0]};
@@ -586,6 +604,56 @@ function drawWallBits(get, color, ox, oy, cell, size){
     ctx.stroke();
   }
 }
+
+function drawLabel(text, cx, cy, color){
+  ctx.save(); ctx.font = '10px ' + getVar('--mono').trim(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = getVar('--bg'); ctx.strokeText(text, cx, cy);
+  ctx.fillStyle = color; ctx.fillText(text, cx, cy); ctx.restore();
+}
+
+// ---------- hover read-outs ----------
+function updateTip(){                                   // cell tooltip: the mouse's cost for the hovered cell
+  const tip = document.getElementById('tip');
+  const d = (hover && view && view.dist && document.getElementById('lyHeat').checked) ? view.dist[hover.y][hover.x] : undefined;
+  if(d === undefined){ tip.style.display = 'none'; return; }
+  tip.textContent = `(${hover.x}, ${hover.y})  dist ${d < 0 ? 'none' : d}`;
+  tip.style.display = 'block';
+  const wr = document.getElementById('canvasWrap').getBoundingClientRect();
+  const left = Math.min(hover.cx - wr.left + 14, wr.width - tip.offsetWidth - 4);
+  const top  = Math.min(hover.cy - wr.top + 14, wr.height - tip.offsetHeight - 4);
+  tip.style.left = Math.max(4, left) + 'px'; tip.style.top = Math.max(4, top) + 'px';
+}
+canvas.addEventListener('mousemove', e => {
+  if(!view) return;
+  const r = canvas.getBoundingClientRect();
+  const px = (e.clientX - r.left) * canvas.width / r.width, py = (e.clientY - r.top) * canvas.height / r.height;
+  const x = Math.floor((px - view.ox) / view.cell), y = Math.floor((py - view.oy) / view.cell);
+  const inside = x >= 0 && y >= 0 && x < view.size && y < view.size;
+  const moved = !!hover !== inside || (inside && (hover.x !== x || hover.y !== y));
+  hover = inside ? {x, y, cx:e.clientX, cy:e.clientY} : null;
+  if(moved) render(); else updateTip();
+});
+canvas.addEventListener('mouseleave', () => { hover = null; render(); });
+document.getElementById('lyHeat').addEventListener('change', updateTip);
+
+const speedEl = document.getElementById('speed'), speedTip = document.getElementById('speedTip');
+let speedHover = false, speedDrag = false;
+function showSpeedTip(){                                // speed tooltip: how fast the run is going, under the slider thumb
+  const v = parseFloat(speedEl.value), min = +speedEl.min, max = +speedEl.max, thumb = 16;
+  speedTip.textContent = live ? `${+(v*5).toFixed(2)} steps/s  (${v}×)` : `${v}× real time`;
+  speedTip.style.display = 'block';
+  const x = speedEl.offsetLeft + thumb/2 + (v - min)/(max - min) * (speedEl.offsetWidth - thumb);
+  speedTip.style.left = (x - speedTip.offsetWidth/2) + 'px';
+  speedTip.style.top = (speedEl.offsetTop + speedEl.offsetHeight + 8) + 'px';
+}
+const hideSpeedTip = () => { if(!speedHover && !speedDrag && document.activeElement !== speedEl) speedTip.style.display = 'none'; };
+speedEl.addEventListener('mouseenter', () => { speedHover = true; showSpeedTip(); });
+speedEl.addEventListener('mouseleave', () => { speedHover = false; hideSpeedTip(); });
+speedEl.addEventListener('pointerdown', () => { speedDrag = true; showSpeedTip(); });
+window.addEventListener('pointerup', () => { if(speedDrag){ speedDrag = false; hideSpeedTip(); } });
+speedEl.addEventListener('input', showSpeedTip);
+speedEl.addEventListener('focus', showSpeedTip);
+speedEl.addEventListener('blur', hideSpeedTip);
 
 const HDG = {N:[0,-1], NE:[1,-1], E:[1,0], SE:[1,1], S:[0,1], SW:[-1,1], W:[-1,0], NW:[-1,-1]};
 
