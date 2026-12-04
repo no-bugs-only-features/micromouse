@@ -13,7 +13,7 @@
 #include "priority_queue.h"
 
 
-void fullFlood(Maze maze, int size, CellID start, CellID goal, uint16_t* dist) {
+void fullFlood(Maze maze, int size, CellID start, CellID *targets, int targets_c, uint16_t* dist) {
     for (int i = 0; i < size * size; i++) {
         dist[i] = UINT16_MAX;
     }
@@ -21,8 +21,11 @@ void fullFlood(Maze maze, int size, CellID start, CellID goal, uint16_t* dist) {
     uint16_t priority = 0;
 
     PriorityQueue *pq = createPriorityQueue(size);
-    dist[goal] = 0;
-    enqueue(pq, goal, priority++);
+    for (int i = 0; i < targets_c; i++) {
+        CellID t = targets[i];
+        dist[t] = 0;
+        enqueue(pq, t, priority++);
+    }
 
     while(!isEmpty(pq)) {
         CellID u = dequeue(pq);
@@ -41,14 +44,23 @@ void fullFlood(Maze maze, int size, CellID start, CellID goal, uint16_t* dist) {
 }
 
 
-void modifiedFlood(Maze maze, int size, CellID start, CellID goal, uint16_t* dist) {
+void modifiedFlood(Maze maze, int size, CellID start, CellID *targets, int targets_c, uint16_t* dist) {
     CellID *stack = malloc(size * size * sizeof(CellID));
     int stack_c = 0;
     stack[stack_c++] = start;
 
     while(stack_c > 0) {
         CellID u = stack[--stack_c];
-        if (u == goal)
+        
+        bool is_target = false;
+        for (int i = 0; i < targets_c; i++) {
+            if (u == targets[i]) {
+                is_target = true;
+                break;
+            }
+        }
+
+        if (is_target)
             continue;
 
         CellID neighbors[4];
